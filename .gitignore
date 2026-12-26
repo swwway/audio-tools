@@ -1,0 +1,8 @@
+.venv/
+models/
+transcripts/
+*-cut/
+.work-*/
+.env
+.env.*
+__pycache__/
