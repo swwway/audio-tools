@@ -40,18 +40,17 @@ RETRY_S = 10
 GAP_MIN = 1.0
 GAP_COVERED = 0.3
 SOUND_MIN = 0.1
-_NAME = r"[A-ZА-ЯЁ][\w.-]*(?: [A-ZА-ЯЁ][\w.-]*){0,2}"
-_SEP = r"[\s.,:;!?…«»\"'()—–-]*"
-_MADE = r"(?i:сделала?|создавала?|создала?|подогнала?|делала?|подготовила?)"
-# Whisper makes these up in silence. A phrase that is nothing but a credit is removed
+# Whisper makes these up in silence. A phrase is removed only when it is nothing but a credit with a signature that speech
+# does not have: a name known for it, or initials with a surname
+_WHO = r"[А-ЯЁ]\.\s?[А-ЯЁ][\w-]+"
+_MADE = r"(?:сделала?|создавала?|создала?|подогнала?|делала?|подготовила?|предоставила?)"
 CREDIT = re.compile(
-    rf"(?:{_SEP}(?:(?i:субтитры) {_MADE} {_SEP}{_NAME}|(?i:редактор субтитров){_SEP}{_NAME}|"
-    rf"(?i:корректор) [А-ЯЁ]\.\s?[А-ЯЁ][\w-]+|(?i:subtitles|captions) (?i:by) (?i:the )?{_NAME}(?i: community)?|(?i:dimatorzok)))+{_SEP}")
+    rf"(?:\W*(?:(?i:(?:субтитры\W+(?:и перевод\W+)?(?:{_MADE}\W+)?)?dimatorzok)|(?i:редактор субтитров|корректор)\W+{_WHO}|"
+    r"(?i:(?:subtitles|captions) by (?:the )?amara\.org(?: community)?)))+\W*")
 # People say these too: such a phrase stays and is marked
 STOCK = re.compile(
-    r"субтитры (?:\w+ )?(?:сделал|создавал|создал|подогнал|делал|подготовил)|редактор субтитров|dimatorzok|"
-    r"продолжение следует|спасибо за просмотр|подписывайтесь на канал|ставьте лайк|thanks for watching|subtitles by", re.I)
-ONLY_STOCK = re.compile(rf"(?:{_SEP}(?:{STOCK.pattern}))+{_SEP}", re.I)
+    rf"субтитры (?:\w+ ){{0,2}}{_MADE}|редактор субтитров|корректор {_WHO}|dimatorzok|amara\.org|продолжение следует|"
+    r"спасибо за просмотр|подписывайтесь на канал|ставьте лайк|thanks for watching|thank you for watching|subtitles by", re.I)
 
 
 class Failure(Exception):
@@ -405,7 +404,7 @@ def fill_gaps(wav: Path, segs: list[dict], failed: list[tuple[float, float]]) ->
         pos = start
         for x, y in [*((max(start, a), min(end, b)) for a, b in dark if a < end and b > start), (end, end)]:
             cover = sum(max(0.0, min(x, s["end"]) - max(pos, s["start"])) for s in segs
-                        if not ONLY_STOCK.fullmatch(s["text"]))
+                        if not s.get("doubtful"))
             if x - pos >= GAP_MIN and cover / (x - pos) < GAP_COVERED:
                 missed.append((pos, x))
             if y - x >= SOUND_MIN:

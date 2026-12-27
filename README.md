@@ -67,8 +67,8 @@ Good to know:
 - Partial results are kept in `transcripts/.work-<name>-…`, so an interrupted run goes on from where it stopped. They hold
   a copy of the sound: delete them when you are done.
 - Whisper makes up phrases in silence, such as "thanks for watching" and credits for subtitles. A phrase that
-  is nothing but a credit with a name is removed, and the tool prints it. Anything a person could have said stays, marked
-  `_[?]_`: check it by ear. `giga` does not need this.
+  is nothing but a credit with a known signature is removed, and the tool prints it. Anything a person could have said stays, marked
+  `_[?]_`: check it by ear. After a cloud, what GigaAM heard in that place stands next to it. `giga` does not need this.
 - When a file has several sound tracks, such as a microphone and a call recorded apart, they are mixed together.
   `--track 2` takes the second one only. A track that ffmpeg cannot decode is left out with a message.
 - Two rare cases to check by ear: in `mkv` and `webm`, sound that starts more than about 5 seconds after the picture gets

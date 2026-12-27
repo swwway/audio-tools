@@ -518,7 +518,7 @@ class MadeUp(unittest.TestCase):
 
     def test_only_a_whole_credit_is_removed_and_it_is_printed(self):
         for text in (
-            "Субтитры сделал DimaTorzok", " Субтитры создавал DimaTorzok.", "DimaTorzok", "Субтитры подогнал «Симон»",
+            "Субтитры сделал DimaTorzok", " Субтитры создавал DimaTorzok.", "DimaTorzok", "♪ субтитры и перевод: dimatorzok ♪",
             "Редактор субтитров А.Иванова Корректор Б.Петрова", "Корректор Б. Петрова", "Subtitles by the Amara.org community"):
             self.assertEqual(self.sift(text), [], text)
             self.assertIn(f"00:01:01: {text.strip()}", self.printed)
@@ -526,7 +526,8 @@ class MadeUp(unittest.TestCase):
     def test_live_speech_stays(self):
         for text in (
             "Мария Егорова пришла к нам в марте", "Синецкая улица перекрыта", "Добавь субтитры к ролику",
-            "Субтитры сделал мой брат", "Редактор субтитров у нас сломался", "Subtitles by hand take a day",
+            "Субтитры сделал мой брат", "Редактор субтитров у нас сломался", "Subtitles by hand take a day", "Редактор субтитров CapCut",
+            "Субтитры сделал Иван", "Редактор субтитров Мария", "Subtitles by Friday", "Корректор Иванова",
             "Субтитры сделал Иван, а потом мы поехали на море"):
             self.assertEqual([t for t, _ in self.sift(text)], [text])
         for text in ("Мария Егорова пришла к нам в марте", "Добавь субтитры к ролику"):
@@ -534,19 +535,20 @@ class MadeUp(unittest.TestCase):
 
     def test_what_a_person_could_say_stays_with_a_mark(self):
         for text in (
-            "Спасибо за просмотр!", "Продолжение следует...", "Thanks for watching!",
+            "Спасибо за просмотр!", "Продолжение следует...", "Thank you for watching!", "Субтитры сделал Иван", "Редактор субтитров CapCut",
             "Ставьте лайк и пишите, что думаете", "Субтитры сделал DimaTorzok. Ну что, поехали дальше"):
             self.assertEqual(self.sift(text), [(text, True)])
         body = tr.as_md([{"start": 0, "end": 1, "text": "Спасибо за просмотр!", "speaker": 0, "doubtful": True}], "t", "m")
         self.assertIn("Спасибо за просмотр! _[?]_", body)
 
-    def test_a_stock_phrase_does_not_hide_the_speech_under_it(self):
-        for text, asked in (("Спасибо за просмотр!", [(0.0, 10.0)]), ("Ставьте лайк тем, кто дошёл до конца", None)):
+    def test_a_doubtful_phrase_does_not_hide_the_speech_under_it(self):
+        for doubtful, asked in ((True, [(0.0, 10.0)]), (False, None)):
+            seg = {"start": 0.0, "end": 10.0, "text": "Субтитры сделал Иван", "doubtful": doubtful}
             with mock.patch.object(tr, "speech_regions", return_value=[(0.0, 10.0)]), redirect_stderr(io.StringIO()), \
                     mock.patch.object(tr, "transcribe_giga", return_value=[{"start": 0.0, "end": 10.0, "text": "речь"}]) as giga:
-                out = tr.fill_gaps(Path("x.wav"), [{"start": 0.0, "end": 10.0, "text": text, "doubtful": True}], [])
-            self.assertEqual(giga.call_args and giga.call_args[0][1], asked, text)
-            self.assertIn(text, [s["text"] for s in out])
+                out = tr.fill_gaps(Path("x.wav"), [seg], [])
+            self.assertEqual(giga.call_args and giga.call_args[0][1], asked)
+            self.assertIn(seg, out)
 
 
 class Main(Quiet):
