@@ -42,12 +42,15 @@ GAP_COVERED = 0.3
 SOUND_MIN = 0.1
 # Whisper makes these up in silence. A phrase is removed only when it is nothing but a credit with a signature that speech
 # does not have: a name known for it, or initials with a surname
-_WHO = r"[А-ЯЁ]\.\s?[А-ЯЁ][\w-]+"
-_MADE = r"(?:сделала?|создавала?|создала?|подогнала?|делала?|подготовила?|предоставила?)"
+_WHO = (r"[А-ЭЮ]\.(?:[А-ЯЁ][\w-]+|"
+        r"\s[А-ЯЁ]\w*(?:[оеё]в|[оеё]ва|[иы]н|[иы]на|[сц]кий|[сц]кая|ко|[ую]к|ян|ич))\b")
+_SUBTITLES = r"(?:субтитры|subtitles|captions|sous-titres|sous-titrage|legendas|subt[ií]tulos|untertitel|sottotitoli)"
+_COMMUNITY = r"(?:сообществ\w*|community|communauté|comunidade|comunidad|comunità)"
 CREDIT = re.compile(
-    rf"(?:\W*(?:(?i:(?:субтитры\W+(?:и перевод\W+)?(?:{_MADE}\W+)?)?dimatorzok)|(?i:редактор субтитров|корректор)\W+{_WHO}|"
-    r"(?i:(?:subtitles|captions) by (?:the )?amara\.org(?: community)?)))+\W*")
+    rf"(?:\W*(?:(?i:(?:{_SUBTITLES}\W+(?:\w+\W+){{0,4}}?)?dimatorzok)|(?i:редактор субтитров|корректор)[\s:—–-]+{_WHO}|"
+    rf"(?i:{_SUBTITLES}\W+(?:\w+\W+){{0,4}}?(?:{_COMMUNITY}\W+(?:(?:de|di|d)\W+)?amara\.org|amara\.org\W+{_COMMUNITY}))))+\W*")
 # People say these too: such a phrase stays and is marked
+_MADE = r"(?:сделала?|создавала?|создала?|подогнала?|делала?|подготовила?|предоставила?|добавила?)"
 STOCK = re.compile(
     rf"субтитры (?:\w+ ){{0,2}}{_MADE}|редактор субтитров|корректор {_WHO}|dimatorzok|amara\.org|продолжение следует|"
     r"спасибо за просмотр|подписывайтесь на канал|ставьте лайк|thanks for watching|thank you for watching|subtitles by", re.I)
@@ -234,7 +237,7 @@ def run_cf(path: Path, lang: str, prompt: str) -> list[dict]:
         if e.code in (400, 401, 403, 404, 413):
             raise Refused(f"Cloudflare HTTP {e.code}") from None
         raise RuntimeError(f"Cloudflare HTTP {e.code}") from None
-    if isinstance(res, dict) and res.get("segments") is None and not (res.get("text") or "").strip():
+    if isinstance(res, dict) and res.get("segments") is None and isinstance(res.get("text"), str) and not res["text"].strip():
         return []
     return timed("Cloudflare", res)
 

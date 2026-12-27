@@ -227,12 +227,14 @@ class Cloudflare(unittest.TestCase):
 
     def test_a_text_without_times_is_not_silence(self):
         for result, silence in (({"text": "hi"}, False), ({"text": "hi", "segments": []}, False),
-                                ({"text": " "}, True), ({"segments": None}, True)):
+                                ({"text": " "}, True), ({"text": "", "segments": []}, True),
+                                ({}, False), ({"text": None}, False), ({"segments": None}, False), ({"word_count": 7}, False),
+                                ({"text": "hi", "segments": [{"start": 0, "end": 1, "text": ""}]}, False)):
             answer = io.BytesIO(json.dumps({"result": result}).encode())
             if silence:
                 self.assertEqual(self.call(return_value=answer)[0], [])
             else:
-                with self.assertRaisesRegex(RuntimeError, "without times"):
+                with self.assertRaisesRegex(RuntimeError, "without times", msg=result):
                     self.call(return_value=answer)
 
     def test_a_refusal(self):
@@ -519,7 +521,10 @@ class MadeUp(unittest.TestCase):
     def test_only_a_whole_credit_is_removed_and_it_is_printed(self):
         for text in (
             "Субтитры сделал DimaTorzok", " Субтитры создавал DimaTorzok.", "DimaTorzok", "♪ субтитры и перевод: dimatorzok ♪",
-            "Редактор субтитров А.Иванова Корректор Б.Петрова", "Корректор Б. Петрова", "Subtitles by the Amara.org community"):
+            "Редактор субтитров А.Иванова Корректор Б.Петрова", "Корректор Б. Петрова", "Субтитры добавил DimaTorzok",
+            "Субтитры подготовлены DimaTorzok", "Субтитры сделаны сообществом Amara.org", "Legendas pela comunidade Amara.org",
+            "Субтитры создавались сообществом Amara.org", "Sous-titres réalisés par la communauté d'Amara.org",
+            "Subtitles by the Amara.org community"):
             self.assertEqual(self.sift(text), [], text)
             self.assertIn(f"00:01:01: {text.strip()}", self.printed)
 
@@ -527,7 +532,8 @@ class MadeUp(unittest.TestCase):
         for text in (
             "Мария Егорова пришла к нам в марте", "Синецкая улица перекрыта", "Добавь субтитры к ролику",
             "Субтитры сделал мой брат", "Редактор субтитров у нас сломался", "Subtitles by hand take a day", "Редактор субтитров CapCut",
-            "Субтитры сделал Иван", "Редактор субтитров Мария", "Subtitles by Friday", "Корректор Иванова",
+            "Субтитры сделал Иван", "Редактор субтитров Мария", "Subtitles by Friday", "Корректор Иванова", "Корректор? Я. Привет!",
+            "Редактор субтитров? Я. Да.", "Редактор субтитров А. Потом", "Субтитры лежат на Amara.org",
             "Субтитры сделал Иван, а потом мы поехали на море"):
             self.assertEqual([t for t, _ in self.sift(text)], [text])
         for text in ("Мария Егорова пришла к нам в марте", "Добавь субтитры к ролику"):
