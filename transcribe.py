@@ -40,9 +40,18 @@ RETRY_S = 10
 GAP_MIN = 1.0
 GAP_COVERED = 0.3
 SOUND_MIN = 0.1
-HALLUCINATIONS = re.compile(
-    r"субтитры (?:\w+ )?(?:сделал|создавал|подогнал|делал)|редактор субтитров|dimatorzok|продолжение следует|"
-    r"спасибо за просмотр|подписывайтесь на канал|ставьте лайк|thanks for watching|subtitles by", re.I)
+_NAME = r"[A-ZА-ЯЁ][\w.-]*(?: [A-ZА-ЯЁ][\w.-]*){0,2}"
+_SEP = r"[\s.,:;!?…«»\"'()—–-]*"
+_MADE = r"(?i:сделала?|создавала?|создала?|подогнала?|делала?|подготовила?)"
+# Whisper makes these up in silence. A phrase that is nothing but a credit is removed
+CREDIT = re.compile(
+    rf"(?:{_SEP}(?:(?i:субтитры) {_MADE} {_SEP}{_NAME}|(?i:редактор субтитров){_SEP}{_NAME}|"
+    rf"(?i:корректор) [А-ЯЁ]\.\s?[А-ЯЁ][\w-]+|(?i:subtitles|captions) (?i:by) (?i:the )?{_NAME}(?i: community)?|(?i:dimatorzok)))+{_SEP}")
+# People say these too: such a phrase stays and is marked
+STOCK = re.compile(
+    r"субтитры (?:\w+ )?(?:сделал|создавал|создал|подогнал|делал|подготовил)|редактор субтитров|dimatorzok|"
+    r"продолжение следует|спасибо за просмотр|подписывайтесь на канал|ставьте лайк|thanks for watching|subtitles by", re.I)
+ONLY_STOCK = re.compile(rf"(?:{_SEP}(?:{STOCK.pattern}))+{_SEP}", re.I)
 
 
 class Failure(Exception):
@@ -90,9 +99,13 @@ def source(path: Path) -> list[str]:
 
 
 def ffmpeg(*args: str, out: Path) -> None:
-    part = out.with_name(f"part-{out.name}")
-    run_tool("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args, f"file:{part}")
-    part.replace(out)
+    # The number of the process: two runs on one recording share the folder
+    part = out.with_name(f"part-{os.getpid()}-{out.name}")
+    try:
+        run_tool("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args, f"file:{part}")
+        part.replace(out)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def write(path: Path, text: str) -> None:
@@ -197,6 +210,16 @@ def chunk_file(wav: Path, work: Path, i: int, a: float, b: float) -> Path:
     return out
 
 
+def timed(engine: str, answer: object) -> list[dict]:
+    """Phrases of an answer. Only an empty list without a text is silence: anything else would lose speech."""
+    segs = answer.get("segments") if isinstance(answer, dict) else None
+    if not isinstance(segs, list):
+        raise RuntimeError(f"{engine} answered without a list of phrases, or with a text without times")
+    if (answer.get("text") or "").strip() and not any((s["text"] or "").strip() for s in segs):
+        raise RuntimeError(f"{engine} answered with a text without times")
+    return [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in segs]
+
+
 def run_cf(path: Path, lang: str, prompt: str) -> list[dict]:
     body = {"audio": base64.b64encode(path.read_bytes()).decode(), "language": lang, "initial_prompt": prompt,
             "vad_filter": True}
@@ -212,10 +235,9 @@ def run_cf(path: Path, lang: str, prompt: str) -> list[dict]:
         if e.code in (400, 401, 403, 404, 413):
             raise Refused(f"Cloudflare HTTP {e.code}") from None
         raise RuntimeError(f"Cloudflare HTTP {e.code}") from None
-    segs = res.get("segments") or []
-    if not segs and res.get("text", "").strip():
-        raise RuntimeError("Cloudflare answered with a text without times")
-    return [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in segs]
+    if isinstance(res, dict) and res.get("segments") is None and not (res.get("text") or "").strip():
+        return []
+    return timed("Cloudflare", res)
 
 
 def run_groq(path: Path, lang: str, prompt: str) -> list[dict]:
@@ -232,7 +254,7 @@ def run_groq(path: Path, lang: str, prompt: str) -> list[dict]:
     if r.returncode or code != "200":
         kind = Refused if code in ("400", "401", "403", "404", "413") else RuntimeError
         raise kind(f"Groq HTTP {code or '-'}: {hidden(body or r.stderr)[:300]}")
-    return [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in json.loads(body)["segments"]]
+    return timed("Groq", json.loads(body))
 
 
 def transcribe_cloud(engine: str, wav: Path, work: Path, lang: str, prompt: str,
@@ -355,6 +377,17 @@ def transcribe_giga(wav: Path, regions: list[tuple[float, float]] | None = None)
     return segs
 
 
+def sift(segs: list[dict]) -> list[dict]:
+    """Without the credits that Whisper made up. What a person might have said stays, marked."""
+    kept = []
+    for s in segs:
+        if CREDIT.fullmatch(s["text"]):
+            print(f"  removed as a made-up credit, {hms(s['start'])}: {s['text'].strip()}", file=sys.stderr)
+        else:
+            kept.append({**s, "doubtful": True} if STOCK.search(s["text"]) else s)
+    return kept
+
+
 def fill_gaps(wav: Path, segs: list[dict], failed: list[tuple[float, float]]) -> list[dict]:
     """Speech the cloud skipped goes to GigaAM and takes its place in time.
 
@@ -371,7 +404,8 @@ def fill_gaps(wav: Path, segs: list[dict], failed: list[tuple[float, float]]) ->
     for start, end in speech_regions(wav):
         pos = start
         for x, y in [*((max(start, a), min(end, b)) for a, b in dark if a < end and b > start), (end, end)]:
-            cover = sum(max(0.0, min(x, s["end"]) - max(pos, s["start"])) for s in segs)
+            cover = sum(max(0.0, min(x, s["end"]) - max(pos, s["start"])) for s in segs
+                        if not ONLY_STOCK.fullmatch(s["text"]))
             if x - pos >= GAP_MIN and cover / (x - pos) < GAP_COVERED:
                 missed.append((pos, x))
             if y - x >= SOUND_MIN:
@@ -448,7 +482,7 @@ def diarize(wav: Path, segs: list[dict], work: Path, speakers: int) -> None:
         wins = np.load(cache)
     else:
         wins = voice_windows(wav, segs)
-        part = work / "part-voices.npy"
+        part = work / f"part-{os.getpid()}-voices.npy"
         np.save(part, wins)
         part.replace(cache)
 
@@ -506,15 +540,16 @@ def hms(t: float) -> str:
     return f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}"
 
 
-def write_md(segs: list[dict], path: Path, title: str, meta: str) -> None:
+def as_md(segs: list[dict], title: str, meta: str) -> str:
     paras, cur = [], None
     for s in segs:
         if s["speaker"] != cur:
             cur = s["speaker"]
             paras.append([f"**[{hms(s['start'])}] Speaker {cur + 1}:**"])
-        paras[-1].append(s["text"].strip() + (" _[giga]_" if s.get("filled") else ""))
+        paras[-1].append(s["text"].strip() + (" _[giga]_" if s.get("filled") else "")
+                         + (" _[?]_" if s.get("doubtful") else ""))
     body = "\n\n".join(" ".join(p) for p in paras)
-    write(path, f"# {title}\n\n_{meta}_\n\n{body}\n")
+    return f"# {title}\n\n_{meta}_\n\n{body}\n"
 
 
 def work_folder(src: Path, out: Path, stem: str, *settings) -> Path:
@@ -534,8 +569,12 @@ def mark_of(src: Path) -> dict:
             "id": hashlib.sha256(json.dumps([name, st.st_size, st.st_mtime_ns]).encode()).hexdigest()[:16]}
 
 
+def digest(segs: object) -> str:
+    return hashlib.sha256(json.dumps(segs, sort_keys=True).encode()).hexdigest()
+
+
 def check_results(mark: dict, stem: str, out: Path) -> None:
-    """Files of anything else under the names of the result are left alone."""
+    """Files of anything else under the names of the result, and results edited by hand, are left alone."""
     made, text = out / f"{stem}.json", out / f"{stem}.raw.md"
     if made.exists() or text.exists():
         try:
@@ -545,6 +584,10 @@ def check_results(mark: dict, stem: str, out: Path) -> None:
             ours = False
         if not ours:
             raise Failure(f"{made} or {text.name} is already there and was not made from this recording: "
+                          "choose another --out")
+        if (text.exists() and hashlib.sha256(text.read_bytes()).hexdigest() != old.get("md")
+                or digest(old.get("segments")) != old.get("sum")):
+            raise Failure(f"{text} or {made.name} was edited, or was made by an older version, and would be lost: "
                           "choose another --out")
 
 
@@ -581,7 +624,7 @@ def run(a: argparse.Namespace) -> None:
         segs = json.loads(cache.read_text(encoding="utf-8"))
     segs = [s for s in segs if s["text"].strip()]
     if a.engine != "giga":
-        segs = [s for s in segs if not HALLUCINATIONS.search(s["text"])]
+        segs = sift(segs)
     if fill:
         segs = [s for s in fill_gaps(wav, segs, failed) if s["text"].strip()]
     filled = [s for s in segs if s.get("filled")]
@@ -597,9 +640,14 @@ def run(a: argparse.Namespace) -> None:
     if filled:
         meta += (f"; {len(filled)} phrases ({sum(s['end'] - s['start'] for s in filled):.0f} s) skipped by the cloud "
                  "were recognised by GigaAM and are marked [giga]")
+    doubtful = sum(1 for s in segs if s.get("doubtful"))
+    if doubtful:
+        meta += f"; {doubtful} phrases that Whisper often makes up are marked [?]: check them by ear"
     check_results(mark, stem, a.out)
-    write(a.out / f"{stem}.json", json.dumps({**mark, "segments": segs}, ensure_ascii=False, indent=1))
-    write_md(segs, a.out / f"{stem}.raw.md", readable(a.file.name), meta)
+    md = as_md(segs, readable(a.file.name), meta)
+    made = {**mark, "md": hashlib.sha256(md.encode()).hexdigest(), "sum": digest(segs), "segments": segs}
+    write(a.out / f"{stem}.json", json.dumps(made, ensure_ascii=False, indent=1))
+    write(a.out / f"{stem}.raw.md", md)
     print(f"done in {time.time() - t0:.0f} s: {a.out / (stem + '.raw.md')} ({meta})", file=sys.stderr)
 
 

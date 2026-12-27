@@ -36,8 +36,8 @@ in the script, and changes nothing outside this folder. `AUDIO_TOOLS_MODELS` nam
 The result is in `./transcripts`: `talk.raw.md` to read and `talk.json` with the start, the end, the text and the speaker
 of every phrase. Say how many people speak if you know it: `--speakers 2`. `--help` lists the rest.
 
-Running again on the same recording replaces its result, so rename the text before you edit it. Files made from another
-recording, or by you, are not replaced: the tool stops and asks for another folder, `--out`.
+Running again on the same recording replaces its result. A result that you edited, and files made from another recording
+or by you, are not replaced: the tool stops and asks for another folder, `--out`.
 
 | `--engine` | What it is | Where the sound goes | Price |
 |---|---|---|---|
@@ -66,8 +66,9 @@ Good to know:
 
 - Partial results are kept in `transcripts/.work-<name>-…`, so an interrupted run goes on from where it stopped. They hold
   a copy of the sound: delete them when you are done.
-- Whisper makes up phrases in silence, such as "thanks for watching" and credits for subtitles. Phrases of that kind are
-  removed, real ones too; `giga` does not have this filter.
+- Whisper makes up phrases in silence, such as "thanks for watching" and credits for subtitles. A phrase that
+  is nothing but a credit with a name is removed, and the tool prints it. Anything a person could have said stays, marked
+  `_[?]_`: check it by ear. `giga` does not need this.
 - When a file has several sound tracks, such as a microphone and a call recorded apart, they are mixed together.
   `--track 2` takes the second one only. A track that ffmpeg cannot decode is left out with a message.
 - Two rare cases to check by ear: in `mkv` and `webm`, sound that starts more than about 5 seconds after the picture gets
