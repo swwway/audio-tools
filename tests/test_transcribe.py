@@ -177,6 +177,13 @@ class Groq(unittest.TestCase):
         body = json.dumps({"segments": [{"start": 0.5, "end": 1.5, "text": "hi", "id": 0}]})
         self.assertEqual(self.call(body + "\n200")[0], [{"start": 0.5, "end": 1.5, "text": "hi"}])
 
+    def test_a_text_without_times_is_not_silence(self):
+        for answer in ({"text": "hi", "segments": []}, {"text": "hi"}, {}, [],
+                       {"text": "hi", "segments": [{"start": 0, "end": 1, "text": " "}]}):
+            with self.assertRaisesRegex(RuntimeError, "without", msg=answer):
+                self.call(json.dumps(answer) + "\n200")
+        self.assertEqual(self.call('{"text": "", "segments": []}\n200')[0], [])
+
     def test_errors(self):
         with self.assertRaisesRegex(RuntimeError, "429"):
             self.call('{"error":"rate"}\n429')
@@ -220,12 +227,14 @@ class Cloudflare(unittest.TestCase):
 
     def test_a_text_without_times_is_not_silence(self):
         for result, silence in (({"text": "hi"}, False), ({"text": "hi", "segments": []}, False),
-                                ({"text": " "}, True), ({"segments": None}, True)):
+                                ({"text": " "}, True), ({"text": "", "segments": []}, True),
+                                ({}, False), ({"text": None}, False), ({"segments": None}, False), ({"word_count": 7}, False),
+                                ({"text": "hi", "segments": [{"start": 0, "end": 1, "text": ""}]}, False)):
             answer = io.BytesIO(json.dumps({"result": result}).encode())
             if silence:
                 self.assertEqual(self.call(return_value=answer)[0], [])
             else:
-                with self.assertRaisesRegex(RuntimeError, "without times"):
+                with self.assertRaisesRegex(RuntimeError, "without times", msg=result):
                     self.call(return_value=answer)
 
     def test_a_refusal(self):
@@ -433,6 +442,24 @@ class Files(unittest.TestCase):
             os.utime(rec, ns=(stamp, stamp + 1000))
             self.assertEqual(len({one, longer, tr.work_folder(rec, Path(d), "rec", "ru")}), 3)
 
+    def test_two_runs_on_one_recording_do_not_share_a_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d, "clean.wav")
+
+            def second(*cmd):
+                Path(cmd[-1].removeprefix("file:")).write_bytes(b"half")
+                raise tr.Failure("stopped")
+
+            def first(*cmd):
+                Path(cmd[-1].removeprefix("file:")).write_bytes(b"whole")
+                with mock.patch.object(tr, "run_tool", second), mock.patch.object(tr.os, "getpid", return_value=2), \
+                        self.assertRaises(tr.Failure):
+                    tr.ffmpeg(out=out)
+
+            with mock.patch.object(tr, "run_tool", first), mock.patch.object(tr.os, "getpid", return_value=1):
+                tr.ffmpeg(out=out)
+            self.assertEqual({f.name: f.read_bytes() for f in Path(d).iterdir()}, {"clean.wav": b"whole"})
+
     def test_neighbours_of_a_result_survive(self):
         with tempfile.TemporaryDirectory() as d:
             for name in ("part-1.json", ".new-1.json", "1.json.tmp", "1"):
@@ -462,7 +489,8 @@ class Files(unittest.TestCase):
             mark = tr.mark_of(src)
             tr.check_results(mark, "rec", out)
             out.mkdir()
-            (out / "rec.json").write_text(json.dumps({**mark, "segments": []}))
+            made = {**mark, "md": tr.hashlib.sha256(b"ours").hexdigest(), "sum": tr.digest([]), "segments": []}
+            (out / "rec.json").write_text(json.dumps(made))
             (out / "rec.raw.md").write_text("ours")
             tr.check_results(mark, "rec", out)
             for other in ('{"mine": 1}', "[1]", "not json", json.dumps({**mark, "id": "other"})):
@@ -478,9 +506,55 @@ class Files(unittest.TestCase):
                 {"start": 2, "end": 3, "text": "local", "speaker": 0, "filled": True},
                 {"start": 3661, "end": 3662, "text": "other", "speaker": 1}]
         with tempfile.TemporaryDirectory() as d:
-            tr.write_md(segs, Path(d, "a.md"), "t", "m")
+            tr.write(Path(d, "a.md"), tr.as_md(segs, "t", "m"))
             body = Path(d, "a.md").read_text(encoding="utf-8")
         self.assertIn("**[00:00:00] Speaker 1:** cloud local _[giga]_\n\n**[01:01:01] Speaker 2:** other\n", body)
+
+
+class MadeUp(unittest.TestCase):
+    def sift(self, *texts):
+        with redirect_stderr(io.StringIO()) as err:
+            out = tr.sift([{"start": 61.0, "end": 62.0, "text": t} for t in texts])
+        self.printed = err.getvalue()
+        return [(s["text"], s.get("doubtful", False)) for s in out]
+
+    def test_only_a_whole_credit_is_removed_and_it_is_printed(self):
+        for text in (
+            "Субтитры сделал DimaTorzok", " Субтитры создавал DimaTorzok.", "DimaTorzok", "♪ субтитры и перевод: dimatorzok ♪",
+            "Редактор субтитров А.Иванова Корректор Б.Петрова", "Корректор Б. Петрова", "Субтитры добавил DimaTorzok",
+            "Субтитры подготовлены DimaTorzok", "Субтитры сделаны сообществом Amara.org", "Legendas pela comunidade Amara.org",
+            "Субтитры создавались сообществом Amara.org", "Sous-titres réalisés par la communauté d'Amara.org",
+            "Subtitles by the Amara.org community"):
+            self.assertEqual(self.sift(text), [], text)
+            self.assertIn(f"00:01:01: {text.strip()}", self.printed)
+
+    def test_live_speech_stays(self):
+        for text in (
+            "Мария Егорова пришла к нам в марте", "Синецкая улица перекрыта", "Добавь субтитры к ролику",
+            "Субтитры сделал мой брат", "Редактор субтитров у нас сломался", "Subtitles by hand take a day", "Редактор субтитров CapCut",
+            "Субтитры сделал Иван", "Редактор субтитров Мария", "Subtitles by Friday", "Корректор Иванова", "Корректор? Я. Привет!",
+            "Редактор субтитров? Я. Да.", "Редактор субтитров А. Потом", "Субтитры лежат на Amara.org",
+            "Субтитры сделал Иван, а потом мы поехали на море"):
+            self.assertEqual([t for t, _ in self.sift(text)], [text])
+        for text in ("Мария Егорова пришла к нам в марте", "Добавь субтитры к ролику"):
+            self.assertEqual(self.sift(text), [(text, False)])
+
+    def test_what_a_person_could_say_stays_with_a_mark(self):
+        for text in (
+            "Спасибо за просмотр!", "Продолжение следует...", "Thank you for watching!", "Субтитры сделал Иван", "Редактор субтитров CapCut",
+            "Ставьте лайк и пишите, что думаете", "Субтитры сделал DimaTorzok. Ну что, поехали дальше"):
+            self.assertEqual(self.sift(text), [(text, True)])
+        body = tr.as_md([{"start": 0, "end": 1, "text": "Спасибо за просмотр!", "speaker": 0, "doubtful": True}], "t", "m")
+        self.assertIn("Спасибо за просмотр! _[?]_", body)
+
+    def test_a_doubtful_phrase_does_not_hide_the_speech_under_it(self):
+        for doubtful, asked in ((True, [(0.0, 10.0)]), (False, None)):
+            seg = {"start": 0.0, "end": 10.0, "text": "Субтитры сделал Иван", "doubtful": doubtful}
+            with mock.patch.object(tr, "speech_regions", return_value=[(0.0, 10.0)]), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(tr, "transcribe_giga", return_value=[{"start": 0.0, "end": 10.0, "text": "речь"}]) as giga:
+                out = tr.fill_gaps(Path("x.wav"), [seg], [])
+            self.assertEqual(giga.call_args and giga.call_args[0][1], asked)
+            self.assertIn(seg, out)
 
 
 class Main(Quiet):
@@ -511,6 +585,29 @@ class Main(Quiet):
             used = [n for n, f in (("giga", giga), ("local", local), ("cloud", cloud), ("fill", fill)) if f.called]
             made = Path(d, "rec.json")
             return code, used, len(json.loads(made.read_text())["segments"]) if made.exists() else None
+
+    def test_a_result_edited_by_hand_survives(self):
+        for name in ("rec.raw.md", "rec.json"):
+            with tempfile.TemporaryDirectory() as d:
+                src = Path(d, "rec.m4a")
+                src.write_bytes(b"x")
+                seg = [{"start": 0.0, "end": 1.0, "text": "heard"}]
+                with mock.patch.object(sys, "argv", ["transcribe.py", str(src), "--out", d, "--no-diarize"]), \
+                        mock.patch.object(tr.os, "nice"), mock.patch.object(tr, "duration", return_value=1.0), \
+                        mock.patch.object(tr, "prepare", return_value=Path(d, "clean.wav")), \
+                        mock.patch.object(tr, "transcribe_giga", return_value=seg):
+                    self.assertEqual((tr.main(), tr.main()), (0, 0))
+                    made = Path(d, name)
+                    made.write_text(made.read_text().replace("heard", "edited"))
+                    self.assertEqual(tr.main(), 1)
+                self.assertIn("edited", made.read_text())
+        self.assertIn("choose another --out", self.err.getvalue())
+
+    def test_whisper_is_sifted_and_gigaam_is_not(self):
+        credit = "Субтитры сделал DimaTorzok"
+        self.assertEqual(self.main(text=credit), (0, ["giga"], 1))
+        self.assertEqual(self.main("--engine", "local", text=credit), (0, ["local"], 0))
+        self.assertEqual(self.main("--engine", "groq", text=credit, env={"GROQ_API_KEY": "k"}), (0, ["cloud", "fill"], 0))
 
     def test_engines(self):
         self.assertEqual(self.main(), (0, ["giga"], 1))
